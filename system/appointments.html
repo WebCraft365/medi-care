@@ -1,0 +1,161 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Appointments — Medi-Care Clinic Admin</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="css/app.css">
+</head>
+<body>
+  <div class="app">
+    <div id="shell"></div>
+    <main class="main">
+      <div class="topbar">
+        <div>
+          <h1>Appointments</h1>
+          <div class="date" id="today-date"></div>
+        </div>
+        <div class="topbar-actions">
+          <div class="view-switch" id="view-switch">
+            <button class="active" data-view="list">List</button>
+            <button data-view="calendar">Calendar</button>
+          </div>
+          <button class="btn btn-primary" onclick="toast('New appointment — coming soon','info')">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>
+            New Appointment
+          </button>
+        </div>
+      </div>
+
+      <div class="content">
+        <div class="toolbar" id="list-filters">
+          <div class="filters">
+            <button class="filter-btn active" data-filter="All">All</button>
+            <button class="filter-btn" data-filter="Today">Today</button>
+            <button class="filter-btn" data-filter="Week">This Week</button>
+            <button class="filter-btn" data-filter="Confirmed">Confirmed</button>
+            <button class="filter-btn" data-filter="Pending">Pending</button>
+          </div>
+        </div>
+
+        <div class="card" id="list-view">
+          <div class="table-wrap" id="appt-table"></div>
+        </div>
+
+        <div class="card" id="calendar-view" style="display:none">
+          <div class="card-head"><h2>7-Day Schedule</h2><span class="date" id="week-range"></span></div>
+          <div class="calendar" id="calendar"></div>
+        </div>
+      </div>
+    </main>
+  </div>
+
+  <script src="js/app.js"></script>
+  <script>
+    initShell('appointments');
+    document.getElementById('today-date').textContent = todayLong();
+
+    let filter = 'All';
+
+    function withinWeek(dateStr) {
+      const d = new Date(dateStr), t = new Date(TODAY);
+      const diff = (d - t) / (1000 * 60 * 60 * 24);
+      return diff >= 0 && diff < 7;
+    }
+
+    function filteredAppts() {
+      return appointments.filter(a => {
+        if (filter === 'Today') return a.date === TODAY;
+        if (filter === 'Week') return withinWeek(a.date);
+        if (filter === 'Confirmed') return a.status === 'Confirmed';
+        if (filter === 'Pending') return a.status === 'Pending';
+        return true;
+      }).sort((a, b) => (a.date + a.time).localeCompare(b.date + b.time));
+    }
+
+    function renderList() {
+      const rows = filteredAppts();
+      const el = document.getElementById('appt-table');
+      if (!rows.length) {
+        el.innerHTML = `<div class="empty"><div class="e-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><rect x="3" y="4" width="18" height="18" rx="2"/><path d="M16 2v4M8 2v4M3 10h18"/></svg></div><h3>No appointments</h3><p>Nothing matches this filter.</p></div>`;
+        return;
+      }
+      el.innerHTML = `<table class="data">
+        <thead><tr><th>Date</th><th>Time</th><th>Patient</th><th>Reason</th><th>Doctor</th><th>Status</th><th>Actions</th></tr></thead>
+        <tbody>${rows.map(a => `
+          <tr>
+            <td><b>${fmtShort(a.date)}</b>${a.date === TODAY ? ' <span class="badge info" style="margin-left:4px">Today</span>' : ''}</td>
+            <td>${a.time}</td>
+            <td class="t-name">${esc(a.patient)}</td>
+            <td>${esc(a.reason)}</td>
+            <td>${esc(a.doctor)}</td>
+            <td><span class="badge ${statusClass(a.status)}">${a.status}</span></td>
+            <td><div class="row-actions">
+              <a class="btn btn-ghost btn-sm" href="patient.html?id=${a.patientId}">View</a>
+              ${a.status === 'Pending' ? `<button class="btn btn-success btn-sm" onclick="toast('Appointment confirmed')">Confirm</button>` : ''}
+            </div></td>
+          </tr>`).join('')}
+        </tbody></table>`;
+    }
+
+    function renderCalendar() {
+      // Build 7 days starting today
+      const days = [];
+      for (let i = 0; i < 7; i++) {
+        const d = new Date(TODAY); d.setDate(d.getDate() + i);
+        days.push(d);
+      }
+      const iso = d => d.toISOString().slice(0, 10);
+      document.getElementById('week-range').textContent =
+        days[0].toLocaleDateString('en-GB', { day: 'numeric', month: 'short' }) + ' – ' +
+        days[6].toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' });
+
+      const times = ['08:00','09:00','10:00','11:00','12:00','13:00','14:00','15:00','16:00','17:00'];
+
+      // header row
+      let head = `<div class="cal-daylabel"></div>` + days.map(d => {
+        const isToday = iso(d) === TODAY;
+        return `<div class="cal-daylabel${isToday ? ' today' : ''}"><b>${d.toLocaleDateString('en-GB',{weekday:'short'})}</b><small>${d.getDate()} ${d.toLocaleDateString('en-GB',{month:'short'})}</small></div>`;
+      }).join('');
+
+      let body = '';
+      times.forEach(slot => {
+        body += `<div class="cal-time">${slot}</div>`;
+        days.forEach(d => {
+          const dayIso = iso(d);
+          const evts = appointments.filter(a => a.date === dayIso && a.time.slice(0,2) === slot.slice(0,2));
+          body += `<div class="cal-cell">${evts.map(a => `
+            <div class="cal-evt ${a.status.toLowerCase()}" onclick="location.href='patient.html?id=${a.patientId}'">
+              ${a.time} ${esc(a.patient.split(' ')[0])}<small>${esc(a.reason)}</small>
+            </div>`).join('')}</div>`;
+        });
+      });
+
+      document.getElementById('calendar').innerHTML = `<div class="cal-grid"><div class="cal-head" style="display:contents">${head}</div>${body}</div>`;
+    }
+
+    // View switching
+    document.querySelectorAll('#view-switch button').forEach(b => b.addEventListener('click', () => {
+      document.querySelectorAll('#view-switch button').forEach(x => x.classList.remove('active'));
+      b.classList.add('active');
+      const isList = b.dataset.view === 'list';
+      document.getElementById('list-view').style.display = isList ? '' : 'none';
+      document.getElementById('list-filters').style.display = isList ? '' : 'none';
+      document.getElementById('calendar-view').style.display = isList ? 'none' : '';
+      if (!isList) renderCalendar();
+    }));
+
+    document.querySelectorAll('.filter-btn').forEach(b => b.addEventListener('click', () => {
+      document.querySelectorAll('.filter-btn').forEach(x => x.classList.remove('active'));
+      b.classList.add('active');
+      filter = b.dataset.filter;
+      renderList();
+    }));
+
+    renderList();
+  </script>
+</body>
+</html>

@@ -1,0 +1,794 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Patient Profile — Medi-Care Clinic Admin</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="css/app.css">
+</head>
+<body>
+  <div class="app">
+    <div id="shell"></div>
+    <main class="main">
+      <div class="topbar no-print">
+        <div>
+          <h1>Patient Profile</h1>
+          <div class="date"><a href="patients.html" class="t-link">← Back to patients</a></div>
+        </div>
+      </div>
+      <div class="content" id="profile-root"></div>
+    </main>
+  </div>
+
+  <script src="js/app.js"></script>
+  <script>
+    initShell('patients');
+
+    const id = new URLSearchParams(location.search).get('id');
+    const p = findPatient(id);
+    const root = document.getElementById('profile-root');
+
+    if (!p) {
+      root.innerHTML = `<div class="card"><div class="empty">
+        <div class="e-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><circle cx="12" cy="12" r="9"/><path d="M12 8v4M12 16h.01"/></svg></div>
+        <h3>Patient not found</h3><p>We couldn't find a record for "${esc(id || '')}".</p>
+        <p style="margin-top:14px"><a class="btn btn-primary" href="patients.html">Back to Patients</a></p>
+      </div></div>`;
+      throw new Error('no patient');
+    }
+
+    // Show a confirmation toast after an edit-triggered reload
+    const flash = sessionStorage.getItem('gfc_flash');
+    if (flash) { sessionStorage.removeItem('gfc_flash'); setTimeout(() => toast(flash), 250); }
+
+    /* ---------- SPARKLINE ---------- */
+    function sparkline(values, goodDown) {
+      // goodDown = true if lower values are better (e.g. BP, glucose)
+      const w = 78, h = 30, pad = 4;
+      const min = Math.min(...values), max = Math.max(...values);
+      const range = (max - min) || 1;
+      const pts = values.map((v, i) => {
+        const x = pad + (i * (w - pad * 2)) / (values.length - 1 || 1);
+        const y = h - pad - ((v - min) / range) * (h - pad * 2);
+        return [x, y];
+      });
+      const first = values[0], last = values[values.length - 1];
+      let improving;
+      if (last === first) improving = null;
+      else improving = goodDown ? (last < first) : (last > first);
+      const color = improving === null ? '#64748B' : improving ? '#10B981' : '#EF4444';
+      const line = pts.map((pt, i) => (i ? 'L' : 'M') + pt[0].toFixed(1) + ' ' + pt[1].toFixed(1)).join(' ');
+      const dots = pts.map((pt, i) => `<circle cx="${pt[0].toFixed(1)}" cy="${pt[1].toFixed(1)}" r="${i === pts.length - 1 ? 3.2 : 2.4}" fill="${color}"/>`).join('');
+      return `<svg width="${w}" height="${h}" viewBox="0 0 ${w} ${h}"><path d="${line}" fill="none" stroke="${color}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>${dots}</svg>`;
+    }
+
+    function trendArrow(values, goodDown) {
+      const first = values[0], last = values[values.length - 1];
+      if (last === first) return `<span class="trend flat">→ Stable</span>`;
+      const worse = goodDown ? (last > first) : (last < first);
+      return worse
+        ? `<span class="trend up">↑ Worsening</span>`
+        : `<span class="trend down">↓ Improving</span>`;
+    }
+
+    function badgeInline(status) {
+      const cls = statusClass(status);
+      const colors = { ok: ['rgba(16,185,129,.14)', '#047857'], warn: ['rgba(245,158,11,.16)', '#b45309'], bad: ['rgba(239,68,68,.14)', '#b91c1c'], info: ['rgba(14,165,233,.14)', '#0284C7'], muted: ['rgba(100,116,139,.14)', '#475569'] };
+      const [bg, fg] = colors[cls] || colors.muted;
+      return `<span class="mini-badge" style="background:${bg};color:${fg}">${status}</span>`;
+    }
+
+    function vitalCard(cfg) {
+      const { name, icon, series, latestDisplay, status, sparkVals, goodDown, tableRows } = cfg;
+      return `<div class="vital-card">
+        <div class="vital-top">
+          <div class="vital-name"><span class="v-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${icon}</svg></span>${name}</div>
+          <span class="badge ${statusClass(status)}">${status}</span>
+        </div>
+        <div class="vital-reading"><span class="big">${latestDisplay}</span></div>
+        <div class="vital-sub">Latest: ${fmtShort(series[series.length - 1].date)}</div>
+        <div class="spark-row"><span class="spark">${sparkline(sparkVals, goodDown)}</span>${trendArrow(sparkVals, goodDown)}</div>
+        <table class="vital-table">
+          <thead><tr><th>Date</th><th>Reading</th><th>Status</th></tr></thead>
+          <tbody>${tableRows}</tbody>
+        </table>
+      </div>`;
+    }
+
+    const v = p.vitals;
+    // Sort every series chronologically so the newest reading is always last,
+    // then show only the most recent 3 in each card's sparkline + table.
+    Object.keys(v).forEach(k => Array.isArray(v[k]) && v[k].sort((a, b) => a.date.localeCompare(b.date)));
+    const l3 = arr => arr.slice(-3);
+    const noVitals = v.bp.length === 0;
+
+    // recompute status from raw values (never trust hardcoded)
+    const bpLast = v.bp[v.bp.length - 1];
+    const bpCard = !bpLast ? '' : vitalCard({
+      name: 'Blood Pressure',
+      icon: '<path d="M19 14c1.49-1.46 3-3.21 3-5.5A5.5 5.5 0 0 0 16.5 3c-1.76 0-3 .5-4.5 2-1.5-1.5-2.74-2-4.5-2A5.5 5.5 0 0 0 2 8.5c0 2.29 1.51 4.04 3 5.5l7 7Z"/>',
+      series: v.bp, goodDown: true,
+      latestDisplay: `${bpLast.systolic}/${bpLast.diastolic} <span class="unit">mmHg</span>`,
+      status: bpStatus(bpLast.systolic, bpLast.diastolic),
+      sparkVals: l3(v.bp).map(x => x.systolic),
+      tableRows: l3(v.bp).map(x => `<tr><td>${fmtShort(x.date)}</td><td>${x.systolic}/${x.diastolic}</td><td>${badgeInline(bpStatus(x.systolic, x.diastolic))}</td></tr>`).join('')
+    });
+    const gLast = v.glucose[v.glucose.length - 1];
+    const gCard = !gLast ? '' : vitalCard({
+      name: 'Blood Glucose',
+      icon: '<path d="M12 2v6M12 22a7 7 0 0 0 7-7c0-3-2-5.5-7-13C7 9.5 5 12 5 15a7 7 0 0 0 7 7Z"/>',
+      series: v.glucose, goodDown: true,
+      latestDisplay: `${gLast.value} <span class="unit">mmol/L</span>`,
+      status: glucoseStatus(gLast.value),
+      sparkVals: l3(v.glucose).map(x => x.value),
+      tableRows: l3(v.glucose).map(x => `<tr><td>${fmtShort(x.date)}</td><td>${x.value} ${x.unit}</td><td>${badgeInline(glucoseStatus(x.value))}</td></tr>`).join('')
+    });
+    const hrLast = v.heartRate[v.heartRate.length - 1];
+    const hrCard = !hrLast ? '' : vitalCard({
+      name: 'Heart Rate',
+      icon: '<path d="M22 12h-4l-3 9L9 3l-3 9H2"/>',
+      series: v.heartRate, goodDown: false,
+      latestDisplay: `${hrLast.value} <span class="unit">BPM</span>`,
+      status: hrStatus(hrLast.value),
+      sparkVals: l3(v.heartRate).map(x => x.value),
+      tableRows: l3(v.heartRate).map(x => `<tr><td>${fmtShort(x.date)}</td><td>${x.value} ${x.unit}</td><td>${badgeInline(hrStatus(x.value))}</td></tr>`).join('')
+    });
+    const cLast = v.cholesterol[v.cholesterol.length - 1];
+    const cCard = !cLast ? '' : vitalCard({
+      name: 'Cholesterol',
+      icon: '<circle cx="12" cy="12" r="9"/><path d="M12 8v8M8 12h8"/>',
+      series: v.cholesterol, goodDown: true,
+      latestDisplay: `${cLast.total} <span class="unit">total</span>`,
+      status: cholStatus(cLast.total),
+      sparkVals: l3(v.cholesterol).map(x => x.total),
+      tableRows: l3(v.cholesterol).map(x => `<tr><td>${fmtShort(x.date)}</td><td>T${x.total} · H${x.hdl} · L${x.ldl}</td><td>${badgeInline(cholStatus(x.total))}</td></tr>`).join('')
+    });
+    const wLast = v.weight[v.weight.length - 1];
+    const wCard = !wLast ? '' : vitalCard({
+      name: 'Weight & BMI',
+      icon: '<path d="M6.5 6.5h11l1.5 13a1 1 0 0 1-1 1.1H6a1 1 0 0 1-1-1.1Z"/><path d="M9 6.5a3 3 0 0 1 6 0"/>',
+      series: v.weight, goodDown: true,
+      latestDisplay: `${wLast.kg} <span class="unit">kg · BMI ${wLast.bmi}</span>`,
+      status: bmiStatus(wLast.bmi),
+      sparkVals: l3(v.weight).map(x => x.kg),
+      tableRows: l3(v.weight).map(x => `<tr><td>${fmtShort(x.date)}</td><td>${x.kg}kg · ${x.bmi}</td><td>${badgeInline(bmiStatus(x.bmi))}</td></tr>`).join('')
+    });
+    const tLast = v.temperature[v.temperature.length - 1];
+    const tCard = !tLast ? '' : vitalCard({
+      name: 'Temperature',
+      icon: '<path d="M14 14.76V3.5a2.5 2.5 0 0 0-5 0v11.26a4.5 4.5 0 1 0 5 0Z"/>',
+      series: v.temperature, goodDown: false,
+      latestDisplay: `${tLast.value} <span class="unit">°C</span>`,
+      status: tempStatus(tLast.value),
+      sparkVals: l3(v.temperature).map(x => x.value),
+      tableRows: l3(v.temperature).map(x => `<tr><td>${fmtShort(x.date)}</td><td>${x.value}${x.unit}</td><td>${badgeInline(tempStatus(x.value))}</td></tr>`).join('')
+    });
+    const sLast = v.spo2[v.spo2.length - 1];
+    const sCard = !sLast ? '' : vitalCard({
+      name: 'Oxygen (SpO₂)',
+      icon: '<path d="M12 2s7 6.5 7 12a7 7 0 0 1-14 0c0-5.5 7-12 7-12Z"/>',
+      series: v.spo2, goodDown: false,
+      latestDisplay: `${sLast.value} <span class="unit">%</span>`,
+      status: spo2Status(sLast.value),
+      sparkVals: l3(v.spo2).map(x => x.value),
+      tableRows: l3(v.spo2).map(x => `<tr><td>${fmtShort(x.date)}</td><td>${x.value}${x.unit}</td><td>${badgeInline(spo2Status(x.value))}</td></tr>`).join('')
+    });
+
+    /* ---------- MATERNITY ---------- */
+    let maternityHtml = '';
+    if (p.gender === 'Female' && p.maternity) {
+      const m = p.maternity;
+      maternityHtml = `
+        <div class="section-title">Maternity Record</div>
+        <div class="maternity-box">
+          <div class="m-head">
+            <svg width="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="8" r="4"/><path d="M12 12v8M9 17h6"/></svg>
+            Antenatal Care — G${m.gravida}P${m.para}
+          </div>
+          <div class="info-grid" style="margin-bottom:16px">
+            <div class="info-cell"><div class="l">LMP</div><div class="v">${fmtDate(m.lmp)}</div></div>
+            <div class="info-cell"><div class="l">EDD</div><div class="v">${fmtDate(m.edd)}</div></div>
+            <div class="info-cell"><div class="l">Gravida / Para</div><div class="v">${m.gravida} / ${m.para}</div></div>
+          </div>
+          <div class="l" style="font-size:12px;font-weight:700;text-transform:uppercase;color:var(--muted);margin-bottom:8px">ANC Visits</div>
+          <div class="timeline">${m.ancVisits.map(a => `
+            <div class="tl-item">
+              <div class="tl-dot"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="4" width="18" height="18" rx="2"/><path d="M16 2v4M8 2v4M3 10h18"/></svg></div>
+              <div class="tl-date">${fmtDate(a.date)}</div>
+              <div class="tl-notes" style="margin-top:6px">${esc(a.notes)}</div>
+            </div>`).join('')}</div>
+        </div>`;
+    }
+
+    /* ---------- DOCUMENTS ---------- */
+    const docColors = {
+      'Lab Report': ['rgba(14,165,233,.12)', '#0284C7'],
+      'Radiology': ['rgba(139,92,246,.14)', '#7c3aed'],
+      'Cardiac Report': ['rgba(239,68,68,.12)', '#dc2626'],
+      'Referral': ['rgba(245,158,11,.16)', '#b45309'],
+      'ANC Record': ['rgba(20,184,166,.14)', '#0f766e'],
+      'Ultrasound': ['rgba(20,184,166,.14)', '#0f766e'],
+      'Psychiatric Report': ['rgba(99,102,241,.14)', '#4f46e5'],
+      'Vaccination Card': ['rgba(16,185,129,.14)', '#047857'],
+      'Respiratory Report': ['rgba(14,165,233,.12)', '#0284C7']
+    };
+    function docCard(d) {
+      const [bg, fg] = docColors[d.type] || ['rgba(100,116,139,.12)', '#475569'];
+      return `<div class="doc-card">
+        <div class="doc-ico" style="background:${bg};color:${fg}">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8Z"/><path d="M14 2v6h6M8 13h8M8 17h5"/></svg>
+        </div>
+        <div class="doc-name">${esc(d.name)}</div>
+        <div class="doc-meta">${fmtDate(d.date)}</div>
+        <span class="badge plain" style="background:${bg};color:${fg};margin-bottom:14px">${d.type}</span>
+        <button class="btn btn-ghost btn-sm doc-dl" onclick="toast('Document download — coming soon','info')">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="M7 10l5 5 5-5M12 15V3"/></svg>
+          Download
+        </button>
+      </div>`;
+    }
+
+    /* ---------- PATIENT APPOINTMENTS ---------- */
+    const myAppts = appointments.filter(a => a.patientId === p.id);
+
+    /* ---------- RENDER SHELL ---------- */
+    const allergyBanner = p.allergies.length ? `
+      <div class="allergy-banner">
+        <span class="warn-ico">⚠️</span>
+        <span>ALLERGY ALERT:</span>
+        <span class="a-list">${p.allergies.map(a => `<span class="a-pill">${esc(a)}</span>`).join('')}</span>
+      </div>` : '';
+
+    root.innerHTML = `
+      ${allergyBanner}
+      <div class="profile-grid">
+        <!-- LEFT -->
+        <div class="p-card no-print">
+          <div class="p-avatar">${initials(p.name)}</div>
+          <div class="p-file">${p.id}</div>
+          <div class="p-name">${esc(p.name)}</div>
+          <div class="p-age">${calcAge(p.dob)} years old · ${esc(p.gender)}</div>
+          <div class="p-status-row"><span class="badge ${statusClass(p.status)}">${p.status}</span></div>
+          <div class="p-contact">
+            <a class="call" href="tel:${esc(p.phone)}"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 16.9v3a2 2 0 0 1-2.2 2 19.8 19.8 0 0 1-8.6-3 19.5 19.5 0 0 1-6-6 19.8 19.8 0 0 1-3-8.6A2 2 0 0 1 4.1 2h3a2 2 0 0 1 2 1.7c.1.9.4 1.8.7 2.7a2 2 0 0 1-.5 2.1L8.1 9.9a16 16 0 0 0 6 6l1.4-1.2a2 2 0 0 1 2.1-.5c.9.3 1.8.6 2.7.7a2 2 0 0 1 1.7 2Z"/></svg>${esc(p.phone)}</a>
+            <a class="wa" href="https://wa.me/263${p.phone.replace(/^0/, '')}" target="_blank" rel="noopener"><svg viewBox="0 0 24 24" fill="currentColor"><path d="M12 2a10 10 0 0 0-8.5 15.3L2 22l4.8-1.5A10 10 0 1 0 12 2Zm5.3 14.1c-.2.6-1.3 1.2-1.8 1.2-.5.1-1 .1-1.7-.1-.4-.1-.9-.3-1.6-.6a10 10 0 0 1-3.8-3.4c-.3-.4-.9-1.3-.9-2.4s.6-1.7.8-1.9c.2-.2.4-.3.6-.3h.5c.2 0 .4 0 .6.5l.7 1.7c.1.2.1.4 0 .5l-.3.5-.4.4c-.1.1-.3.3-.1.5.2.4.8 1.3 1.6 2 .5.4 1.1.7 1.4.8.2.1.4.1.5-.1l.6-.7c.2-.2.3-.2.5-.1l1.6.8c.3.1.4.2.5.3.1.2.1.4-.1 1Z"/></svg>WhatsApp</a>
+          </div>
+          <div class="p-reg">Registered ${fmtDate(p.registered)}</div>
+          <div class="p-actions">
+            <button class="btn btn-ghost btn-sm" onclick="openEditModal()">Edit Patient</button>
+            <button class="btn btn-primary btn-sm" onclick="window.print()">Print Summary</button>
+          </div>
+        </div>
+
+        <!-- RIGHT -->
+        <div class="tabs-card no-print">
+          <div class="tabs" id="tabs">
+            <button class="tab active" data-tab="overview">Overview</button>
+            <button class="tab" data-tab="vitals">Vitals</button>
+            <button class="tab" data-tab="history">Medical History</button>
+            <button class="tab" data-tab="visits">Visits</button>
+            <button class="tab" data-tab="documents">Documents</button>
+            <button class="tab" data-tab="appointments">Appointments</button>
+          </div>
+          <div class="tab-body">
+
+            <!-- OVERVIEW -->
+            <div class="tab-panel active" data-panel="overview">
+              <div class="section-title">Personal Details</div>
+              <div class="info-grid">
+                <div class="info-cell"><div class="l">Date of Birth</div><div class="v">${fmtDate(p.dob)} <span style="color:var(--muted)">(${calcAge(p.dob)}y)</span></div></div>
+                <div class="info-cell"><div class="l">Gender</div><div class="v">${esc(p.gender)}</div></div>
+                <div class="info-cell"><div class="l">Phone</div><div class="v">${esc(p.phone)}</div></div>
+                <div class="info-cell"><div class="l">Address</div><div class="v">${esc(p.address)}</div></div>
+                <div class="info-cell"><div class="l">Next of Kin</div><div class="v">${esc(p.nextOfKin)}</div></div>
+                <div class="info-cell"><div class="l">Registered</div><div class="v">${fmtDate(p.registered)}</div></div>
+              </div>
+
+              <div class="section-title">Known Conditions</div>
+              ${p.conditions.length ? `<div class="tag-row">${p.conditions.map(c => `<span class="tag amber">${esc(c)}</span>`).join('')}</div>` : `<div class="tag-row"><span class="tag green">No chronic conditions on record</span></div>`}
+
+              <div class="section-title">Current Medications</div>
+              ${p.medications.length ? `<div class="med-list">${p.medications.map(m => `
+                <div class="med-item"><span class="pill-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m10.5 20.5-7-7a4.95 4.95 0 1 1 7-7l7 7a4.95 4.95 0 1 1-7 7Z"/><path d="m8.5 8.5 7 7"/></svg></span>${esc(m)}</div>`).join('')}</div>`
+                : `<div class="muted-block">No current medications.</div>`}
+
+              ${p.notes ? `<div class="section-title">Clinical Notes</div><div class="muted-block">${esc(p.notes)}</div>` : ''}
+
+              <div class="section-title">Surgical History</div>
+              <div class="muted-block">${esc(p.surgicalHistory || 'None recorded')}</div>
+              <div class="section-title">Family History</div>
+              <div class="muted-block">${esc(p.familyHistory || 'None recorded')}</div>
+            </div>
+
+            <!-- VITALS -->
+            <div class="tab-panel" data-panel="vitals">
+              <div class="panel-actions">
+                <button class="btn btn-primary btn-sm" onclick="openVitalsModal()">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>
+                  Record Vitals
+                </button>
+              </div>
+              ${noVitals
+                ? `<div class="empty"><div class="e-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M22 12h-4l-3 9L9 3l-3 9H2"/></svg></div><h3>No vitals recorded yet</h3><p>Click "Record Vitals" to add the first readings.</p></div>`
+                : `<div class="vitals-grid">${bpCard}${gCard}${hrCard}${cCard}${wCard}${tCard}${sCard}</div>`}
+            </div>
+
+            <!-- MEDICAL HISTORY -->
+            <div class="tab-panel" data-panel="history">
+              <div class="sec-head">
+                <div class="section-title" style="margin:0">Known Conditions</div>
+                <button class="btn btn-ghost btn-sm" onclick="addListItem('conditions','Condition','e.g. Asthma')">+ Add</button>
+              </div>
+              ${p.conditions.length ? `<div class="tag-row">${p.conditions.map((c, i) => `<span class="tag amber">${esc(c)}<button class="tag-x" onclick="removeListItem('conditions',${i})" aria-label="Remove ${esc(c)}">×</button></span>`).join('')}</div>` : `<div class="muted-block">No conditions recorded.</div>`}
+
+              <div class="sec-head">
+                <div class="section-title" style="margin:0">Allergies</div>
+                <button class="btn btn-ghost btn-sm" onclick="addListItem('allergies','Allergy','e.g. Penicillin')">+ Add</button>
+              </div>
+              ${p.allergies.length ? `<div class="tag-row">${p.allergies.map((a, i) => `<span class="tag red">${esc(a)}<button class="tag-x" onclick="removeListItem('allergies',${i})" aria-label="Remove ${esc(a)}">×</button></span>`).join('')}</div>` : `<div class="tag-row"><span class="tag green">✓ No known allergies</span></div>`}
+
+              <div class="sec-head">
+                <div class="section-title" style="margin:0">Current Medications</div>
+                <button class="btn btn-ghost btn-sm" onclick="addListItem('medications','Medication','e.g. Paracetamol 500mg twice daily')">+ Add</button>
+              </div>
+              ${p.medications.length ? `<div class="med-list">${p.medications.map((m, i) => `
+                <div class="med-item"><span class="pill-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m10.5 20.5-7-7a4.95 4.95 0 1 1 7-7l7 7a4.95 4.95 0 1 1-7 7Z"/><path d="m8.5 8.5 7 7"/></svg></span><span style="flex:1">${esc(m)}</span><button class="item-x" onclick="removeListItem('medications',${i})" aria-label="Remove">×</button></div>`).join('')}</div>`
+                : `<div class="muted-block">No current medications.</div>`}
+
+              <div class="sec-head">
+                <div class="section-title" style="margin:0">Immunisation Record</div>
+                <button class="btn btn-ghost btn-sm" onclick="addImmunisation()">+ Add</button>
+              </div>
+              ${p.immunisations.length ? `<table class="mini-table boxed">
+                <thead><tr><th>Vaccine</th><th>Date</th><th>Status</th><th></th></tr></thead>
+                <tbody>${p.immunisations.map((i, idx) => `<tr><td><b>${esc(i.vaccine)}</b></td><td>${fmtDate(i.date)}</td><td><span class="badge ok">Given</span></td><td style="text-align:right"><button class="item-x" onclick="removeListItem('immunisations',${idx})" aria-label="Remove">×</button></td></tr>`).join('')}</tbody>
+              </table>` : `<div class="muted-block">No immunisation records.</div>`}
+
+              <div class="section-title">Surgical History</div>
+              <div class="muted-block">${esc(p.surgicalHistory || 'None recorded')}</div>
+              <div class="section-title">Family Medical History</div>
+              <div class="muted-block">${esc(p.familyHistory || 'None recorded')}</div>
+
+              ${maternityHtml}
+            </div>
+
+            <!-- VISITS -->
+            <div class="tab-panel" data-panel="visits">
+              <div class="panel-actions">
+                <button class="btn btn-primary btn-sm" onclick="addVisit()">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>
+                  Log Visit
+                </button>
+              </div>
+              ${p.visits.length ? `<div class="timeline">${p.visits.map((vs, i) => ({ vs, i })).reverse().map(({ vs, i }) => `
+                <div class="tl-item clickable" onclick="openVisitModal(${i})" role="button" tabindex="0" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();openVisitModal(${i})}">
+                  <div class="tl-dot"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="4" width="18" height="18" rx="2"/><path d="M16 2v4M8 2v4M3 10h18"/></svg></div>
+                  <div class="tl-date">${fmtDate(vs.date)}</div>
+                  <div class="tl-reason">${esc(vs.reason)}</div>
+                  <div class="tl-doctor">${esc(vs.doctor)}</div>
+                  <div class="tl-notes">${esc(vs.notes)}</div>
+                  <div class="tl-more">View full visit details <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18l6-6-6-6"/></svg></div>
+                </div>`).join('')}</div>`
+                : `<div class="empty"><div class="e-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><rect x="3" y="4" width="18" height="18" rx="2"/><path d="M16 2v4M8 2v4M3 10h18"/></svg></div><h3>No visits recorded yet</h3><p>This patient's visit history will appear here.</p></div>`}
+            </div>
+
+            <!-- DOCUMENTS -->
+            <div class="tab-panel" data-panel="documents">
+              <div class="panel-actions">
+                <button class="btn btn-ghost btn-sm" onclick="window.print()">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M6 9V2h12v7M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2M6 14h12v8H6Z"/></svg>
+                  Generate Patient Summary
+                </button>
+                <button class="btn btn-primary btn-sm" onclick="addDocument()">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>
+                  Add Document
+                </button>
+              </div>
+              ${p.documents.length ? `<div class="doc-grid">${p.documents.map(docCard).join('')}</div>`
+                : `<div class="empty"><div class="e-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8Z"/><path d="M14 2v6h6"/></svg></div><h3>No documents on file</h3><p>Uploaded reports and results will appear here.</p></div>`}
+            </div>
+
+            <!-- APPOINTMENTS -->
+            <div class="tab-panel" data-panel="appointments">
+              <div style="display:flex;justify-content:flex-end;margin-bottom:18px">
+                <a class="btn btn-primary btn-sm" href="appointments.html">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>
+                  Book New Appointment
+                </a>
+              </div>
+              ${myAppts.length ? `<div class="table-wrap"><table class="data">
+                <thead><tr><th>Date</th><th>Time</th><th>Reason</th><th>Doctor</th><th>Status</th></tr></thead>
+                <tbody>${myAppts.map(a => `<tr><td><b>${fmtShort(a.date)}</b></td><td>${a.time}</td><td>${esc(a.reason)}</td><td>${esc(a.doctor)}</td><td><span class="badge ${statusClass(a.status)}">${a.status}</span></td></tr>`).join('')}</tbody>
+              </table></div>`
+                : `<div class="empty"><div class="e-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><rect x="3" y="4" width="18" height="18" rx="2"/><path d="M16 2v4M8 2v4M3 10h18"/></svg></div><h3>No upcoming appointments</h3><p>Book a new appointment for this patient.</p></div>`}
+            </div>
+
+          </div>
+        </div>
+      </div>
+
+      <!-- PRINT SUMMARY -->
+      <div class="print-only print-doc">
+        <div class="print-letterhead">
+          <div class="pl-logo"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M11 2a2 2 0 0 0-2 2v5H4a2 2 0 0 0-2 2v2c0 1.1.9 2 2 2h5v5a2 2 0 0 0 2 2h2a2 2 0 0 0 2-2v-5h5a2 2 0 0 0 2-2v-2a2 2 0 0 0-2-2h-5V4a2 2 0 0 0-2-2z"/></svg></div>
+          <div>
+            <h1>Medi-Care Family Clinic</h1>
+            <p>123 Health Street, Your City · +00 000 000 0000 · hello@yourclinic.com</p>
+          </div>
+        </div>
+
+        ${p.allergies.length ? `<div class="allergy-banner" style="margin-bottom:16px">⚠️ ALLERGY ALERT: ${p.allergies.map(esc).join(', ')}</div>` : ''}
+
+        <div class="print-title">Patient Summary</div>
+        <div class="print-grid">
+          <div><span class="pl">Name:</span> ${esc(p.name)}</div>
+          <div><span class="pl">File No:</span> ${p.id}</div>
+          <div><span class="pl">Date of Birth:</span> ${fmtDate(p.dob)} (${calcAge(p.dob)}y)</div>
+          <div><span class="pl">Gender:</span> ${esc(p.gender)}</div>
+          <div><span class="pl">Phone:</span> ${esc(p.phone)}</div>
+          <div><span class="pl">Status:</span> ${p.status}</div>
+          <div><span class="pl">Address:</span> ${esc(p.address)}</div>
+          <div><span class="pl">Next of Kin:</span> ${esc(p.nextOfKin)}</div>
+        </div>
+
+        <div class="print-title">Current Vitals</div>
+        <table class="print-table">
+          <thead><tr><th>Vital</th><th>Latest Reading</th><th>Status</th><th>Date</th></tr></thead>
+          <tbody>
+            <tr><td>Blood Pressure</td><td>${bpLast.systolic}/${bpLast.diastolic} mmHg</td><td>${bpStatus(bpLast.systolic, bpLast.diastolic)}</td><td>${fmtShort(bpLast.date)}</td></tr>
+            <tr><td>Blood Glucose</td><td>${gLast.value} mmol/L</td><td>${glucoseStatus(gLast.value)}</td><td>${fmtShort(gLast.date)}</td></tr>
+            <tr><td>Heart Rate</td><td>${hrLast.value} BPM</td><td>${hrStatus(hrLast.value)}</td><td>${fmtShort(hrLast.date)}</td></tr>
+            <tr><td>Cholesterol (total)</td><td>${cLast.total} mmol/L</td><td>${cholStatus(cLast.total)}</td><td>${fmtShort(cLast.date)}</td></tr>
+            <tr><td>Weight / BMI</td><td>${wLast.kg} kg / ${wLast.bmi}</td><td>${bmiStatus(wLast.bmi)}</td><td>${fmtShort(wLast.date)}</td></tr>
+            <tr><td>Temperature</td><td>${tLast.value} °C</td><td>${tempStatus(tLast.value)}</td><td>${fmtShort(tLast.date)}</td></tr>
+            <tr><td>Oxygen (SpO₂)</td><td>${sLast.value} %</td><td>${spo2Status(sLast.value)}</td><td>${fmtShort(sLast.date)}</td></tr>
+          </tbody>
+        </table>
+
+        <div class="print-title">Active Conditions &amp; Medications</div>
+        <div class="print-grid">
+          <div><span class="pl">Conditions:</span> ${p.conditions.length ? p.conditions.map(esc).join(', ') : 'None'}</div>
+          <div><span class="pl">Allergies:</span> ${p.allergies.length ? p.allergies.map(esc).join(', ') : 'None known'}</div>
+        </div>
+        <div style="margin-top:6px"><span class="pl">Medications:</span> ${p.medications.length ? p.medications.map(esc).join('; ') : 'None'}</div>
+
+        <div class="print-title">Visit History</div>
+        <table class="print-table">
+          <thead><tr><th>Date</th><th>Reason</th><th>Doctor</th><th>Notes</th></tr></thead>
+          <tbody>${[...p.visits].reverse().map(vs => `<tr><td>${fmtShort(vs.date)}</td><td>${esc(vs.reason)}</td><td>${esc(vs.doctor)}</td><td>${esc(vs.notes)}</td></tr>`).join('')}</tbody>
+        </table>
+
+        <div class="print-foot">
+          <span>Generated by: Dr. Admin</span>
+          <span>Date: ${fmtDate(TODAY)}</span>
+        </div>
+      </div>
+    `;
+
+    /* ---------- TAB SWITCHING ---------- */
+    const tabs = document.querySelectorAll('.tab');
+    function activateTab(name) {
+      tabs.forEach(x => x.classList.toggle('active', x.dataset.tab === name));
+      document.querySelectorAll('.tab-panel').forEach(pnl => pnl.classList.toggle('active', pnl.dataset.panel === name));
+    }
+    tabs.forEach(t => t.addEventListener('click', () => activateTab(t.dataset.tab)));
+
+    // Restore the tab the user was on before an edit-triggered reload
+    const savedTab = sessionStorage.getItem('gfc_activeTab');
+    if (savedTab) { sessionStorage.removeItem('gfc_activeTab'); activateTab(savedTab); }
+
+    /* ---------- SAVE + RELOAD (keeps current tab, shows toast) ---------- */
+    function commit(patch, msg) {
+      saveEdit(p.id, patch);
+      sessionStorage.setItem('gfc_flash', msg);
+      const active = document.querySelector('.tab.active');
+      if (active) sessionStorage.setItem('gfc_activeTab', active.dataset.tab);
+      location.reload();
+    }
+
+    /* ---------- GENERIC MODAL BUILDER ---------- */
+    function openModal(opts) {
+      if (document.getElementById('app-modal')) return;
+      const modal = document.createElement('div');
+      modal.className = 'modal-overlay show';
+      modal.id = 'app-modal';
+      modal.innerHTML = `
+        <div class="modal" role="dialog" aria-modal="true" aria-label="${esc(opts.title)}">
+          <div class="modal-head">
+            <div><h2>${esc(opts.title)}</h2><div class="m-sub">${p.id}</div></div>
+            <button class="modal-close" data-close aria-label="Close">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M18 6 6 18M6 6l12 12"/></svg>
+            </button>
+          </div>
+          <form data-form>
+            <div class="modal-body">${opts.bodyHtml}</div>
+            <div class="modal-foot">
+              <button type="button" class="btn btn-ghost" data-close>Cancel</button>
+              <button type="submit" class="btn btn-primary">${esc(opts.submitLabel || 'Save')}</button>
+            </div>
+          </form>
+        </div>`;
+      document.body.appendChild(modal);
+      const close = () => { modal.remove(); document.removeEventListener('keydown', onKey); };
+      function onKey(e) { if (e.key === 'Escape') close(); }
+      modal.querySelectorAll('[data-close]').forEach(b => b.onclick = close);
+      modal.addEventListener('click', e => { if (e.target === modal) close(); });
+      document.addEventListener('keydown', onKey);
+      modal.querySelector('[data-form]').addEventListener('submit', e => { e.preventDefault(); opts.onSubmit(modal, close); });
+      const first = modal.querySelector('input, select, textarea');
+      if (first) first.focus();
+    }
+
+    /* ---------- VITALS ---------- */
+    function openVitalsModal() {
+      openModal({
+        title: 'Record Vitals',
+        submitLabel: 'Save Readings',
+        bodyHtml: `
+          <div class="form-field full"><label>Date <span class="req">*</span></label><input type="date" id="v-date" value="${TODAY}" required></div>
+          <p class="form-hint" style="margin:-8px 0 16px">Fill in only the readings taken today — each vital's status is calculated automatically.</p>
+          <div class="form-grid">
+            <div class="form-field"><label>BP — Systolic</label><input type="number" id="v-sys" placeholder="mmHg"></div>
+            <div class="form-field"><label>BP — Diastolic</label><input type="number" id="v-dia" placeholder="mmHg"></div>
+            <div class="form-field"><label>Blood Glucose</label><input type="number" step="0.1" id="v-glu" placeholder="mmol/L"></div>
+            <div class="form-field"><label>Heart Rate</label><input type="number" id="v-hr" placeholder="BPM"></div>
+            <div class="form-field"><label>Cholesterol — Total</label><input type="number" step="0.1" id="v-ct" placeholder="mmol/L"></div>
+            <div class="form-field"><label>HDL</label><input type="number" step="0.1" id="v-hdl" placeholder="mmol/L"></div>
+            <div class="form-field"><label>LDL</label><input type="number" step="0.1" id="v-ldl" placeholder="mmol/L"></div>
+            <div class="form-field"><label>Weight (kg)</label><input type="number" step="0.1" id="v-kg" placeholder="kg"></div>
+            <div class="form-field"><label>BMI</label><input type="number" step="0.1" id="v-bmi" placeholder="BMI"></div>
+            <div class="form-field"><label>Temperature</label><input type="number" step="0.1" id="v-temp" placeholder="°C"></div>
+            <div class="form-field"><label>SpO₂</label><input type="number" id="v-spo2" placeholder="%"></div>
+          </div>`,
+        onSubmit: (m) => {
+          const date = m.querySelector('#v-date').value;
+          if (!date) { toast('Please choose a date', 'error'); return; }
+          const num = sel => { const val = m.querySelector(sel).value.trim(); return val === '' ? null : parseFloat(val); };
+          const vit = JSON.parse(JSON.stringify(p.vitals));
+          let count = 0;
+          const sys = num('#v-sys'), dia = num('#v-dia');
+          if (sys !== null && dia !== null) { vit.bp.push({ date, systolic: sys, diastolic: dia, status: bpStatus(sys, dia) }); count++; }
+          const glu = num('#v-glu'); if (glu !== null) { vit.glucose.push({ date, value: glu, unit: 'mmol/L', status: glucoseStatus(glu) }); count++; }
+          const hr = num('#v-hr'); if (hr !== null) { vit.heartRate.push({ date, value: hr, unit: 'BPM', status: hrStatus(hr) }); count++; }
+          const ct = num('#v-ct'); if (ct !== null) { vit.cholesterol.push({ date, total: ct, hdl: num('#v-hdl') ?? 0, ldl: num('#v-ldl') ?? 0, unit: 'mmol/L', status: cholStatus(ct) }); count++; }
+          const kg = num('#v-kg'), bmi = num('#v-bmi'); if (kg !== null && bmi !== null) { vit.weight.push({ date, kg, bmi, status: bmiStatus(bmi) }); count++; }
+          const temp = num('#v-temp'); if (temp !== null) { vit.temperature.push({ date, value: temp, unit: '°C', status: tempStatus(temp) }); count++; }
+          const spo2 = num('#v-spo2'); if (spo2 !== null) { vit.spo2.push({ date, value: spo2, unit: '%', status: spo2Status(spo2) }); count++; }
+          if (!count) { toast('Enter at least one reading', 'error'); return; }
+          commit({ vitals: vit }, count + ' vital reading' + (count > 1 ? 's' : '') + ' recorded');
+        }
+      });
+    }
+
+    /* ---------- MEDICAL HISTORY (conditions / allergies / medications) ---------- */
+    function addListItem(field, label, placeholder) {
+      openModal({
+        title: 'Add ' + label,
+        submitLabel: 'Add',
+        bodyHtml: `<div class="form-field full"><label>${label} <span class="req">*</span></label><input id="li-val" placeholder="${placeholder}" required></div>`,
+        onSubmit: (m) => {
+          const val = m.querySelector('#li-val').value.trim();
+          if (!val) { toast('Please enter a value', 'error'); return; }
+          commit({ [field]: [...(p[field] || []), val] }, label + ' added');
+        }
+      });
+    }
+    function removeListItem(field, idx) {
+      const arr = [...(p[field] || [])];
+      const removed = arr.splice(idx, 1);
+      commit({ [field]: arr }, 'Removed ' + (typeof removed[0] === 'string' ? removed[0] : removed[0]?.vaccine || 'item'));
+    }
+    function addImmunisation() {
+      openModal({
+        title: 'Add Immunisation',
+        submitLabel: 'Add',
+        bodyHtml: `<div class="form-grid">
+            <div class="form-field"><label>Vaccine <span class="req">*</span></label><input id="im-v" placeholder="e.g. Tetanus Toxoid" required></div>
+            <div class="form-field"><label>Date Given <span class="req">*</span></label><input type="date" id="im-d" value="${TODAY}" required></div>
+          </div>`,
+        onSubmit: (m) => {
+          const vaccine = m.querySelector('#im-v').value.trim(), date = m.querySelector('#im-d').value;
+          if (!vaccine || !date) { toast('Please fill all fields', 'error'); return; }
+          commit({ immunisations: [...(p.immunisations || []), { vaccine, date }] }, 'Immunisation added');
+        }
+      });
+    }
+
+    /* ---------- VISITS ---------- */
+    function addVisit() {
+      const docs = ['Dr. Sarah Moyo', 'Dr. James Chikwanda', 'Dr. Ruth Ndlovu'];
+      openModal({
+        title: 'Log Visit',
+        submitLabel: 'Save Visit',
+        bodyHtml: `<div class="form-grid">
+            <div class="form-field"><label>Date <span class="req">*</span></label><input type="date" id="vs-date" value="${TODAY}" required></div>
+            <div class="form-field"><label>Doctor <span class="req">*</span></label><select id="vs-doc" required>${docs.map(d => `<option>${d}</option>`).join('')}</select></div>
+            <div class="form-field full"><label>Reason for Visit <span class="req">*</span></label><input id="vs-reason" placeholder="e.g. Hypertension review" required></div>
+            <div class="form-field full"><label>Medications Prescribed</label><textarea id="vs-meds" rows="2" placeholder="One per line — e.g. Amoxicillin 500mg three times daily"></textarea></div>
+            <div class="form-field full"><label>Clinical Notes</label><textarea id="vs-notes" rows="3" placeholder="Clinical notes…"></textarea></div>
+          </div>
+          <p class="form-hint" style="margin-top:6px">Tip: record today's vitals separately in the Vitals tab — they'll appear in this visit's details automatically.</p>`,
+        onSubmit: (m) => {
+          const date = m.querySelector('#vs-date').value, reason = m.querySelector('#vs-reason').value.trim();
+          const doctor = m.querySelector('#vs-doc').value, notes = m.querySelector('#vs-notes').value.trim();
+          const prescribed = m.querySelector('#vs-meds').value.split('\n').map(s => s.trim()).filter(Boolean);
+          if (!date || !reason) { toast('Date and reason are required', 'error'); return; }
+          const arr = [...p.visits, { date, reason, doctor, notes, prescribed }].sort((a, b) => a.date.localeCompare(b.date));
+          commit({ visits: arr }, 'Visit logged');
+        }
+      });
+    }
+
+    /* ---------- VISIT DETAIL (read-only modal) ---------- */
+    function openInfoModal(title, bodyHtml) {
+      if (document.getElementById('app-modal')) return;
+      const modal = document.createElement('div');
+      modal.className = 'modal-overlay show';
+      modal.id = 'app-modal';
+      modal.innerHTML = `
+        <div class="modal" role="dialog" aria-modal="true" aria-label="${esc(title)}">
+          <div class="modal-head">
+            <div><h2>${esc(title)}</h2><div class="m-sub">${p.id} · ${esc(p.name)}</div></div>
+            <button class="modal-close" data-close aria-label="Close">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M18 6 6 18M6 6l12 12"/></svg>
+            </button>
+          </div>
+          <div class="modal-body">${bodyHtml}</div>
+          <div class="modal-foot"><button type="button" class="btn btn-primary" data-close>Close</button></div>
+        </div>`;
+      document.body.appendChild(modal);
+      const close = () => { modal.remove(); document.removeEventListener('keydown', onKey); };
+      function onKey(e) { if (e.key === 'Escape') close(); }
+      modal.querySelectorAll('[data-close]').forEach(b => b.onclick = close);
+      modal.addEventListener('click', e => { if (e.target === modal) close(); });
+      document.addEventListener('keydown', onKey);
+    }
+
+    function openVisitModal(idx) {
+      const vs = p.visits[idx];
+      if (!vs) return;
+      const V = p.vitals;
+      const onDate = arr => (arr || []).filter(x => x.date === vs.date);
+
+      // Vitals recorded on the visit date (status recomputed from raw values)
+      const rows = [];
+      onDate(V.bp).forEach(x => rows.push(['Blood Pressure', `${x.systolic}/${x.diastolic} mmHg`, bpStatus(x.systolic, x.diastolic)]));
+      onDate(V.glucose).forEach(x => rows.push(['Blood Glucose', `${x.value} mmol/L`, glucoseStatus(x.value)]));
+      onDate(V.heartRate).forEach(x => rows.push(['Heart Rate', `${x.value} BPM`, hrStatus(x.value)]));
+      onDate(V.cholesterol).forEach(x => rows.push(['Cholesterol', `Total ${x.total} · HDL ${x.hdl} · LDL ${x.ldl}`, cholStatus(x.total)]));
+      onDate(V.weight).forEach(x => rows.push(['Weight & BMI', `${x.kg} kg · BMI ${x.bmi}`, bmiStatus(x.bmi)]));
+      onDate(V.temperature).forEach(x => rows.push(['Temperature', `${x.value} °C`, tempStatus(x.value)]));
+      onDate(V.spo2).forEach(x => rows.push(['Oxygen (SpO₂)', `${x.value} %`, spo2Status(x.value)]));
+
+      const vitalsHtml = rows.length
+        ? `<table class="mini-table boxed"><thead><tr><th>Vital</th><th>Reading</th><th>Status</th></tr></thead><tbody>${rows.map(r => `<tr><td><b>${r[0]}</b></td><td>${r[1]}</td><td><span class="badge ${statusClass(r[2])}">${r[2]}</span></td></tr>`).join('')}</tbody></table>`
+        : `<div class="muted-block">No vitals were recorded on this date.</div>`;
+
+      const pillIco = '<span class="pill-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m10.5 20.5-7-7a4.95 4.95 0 1 1 7-7l7 7a4.95 4.95 0 1 1-7 7Z"/><path d="m8.5 8.5 7 7"/></svg></span>';
+      const medsHtml = (vs.prescribed && vs.prescribed.length)
+        ? `<div class="med-list">${vs.prescribed.map(m => `<div class="med-item">${pillIco}${esc(m)}</div>`).join('')}</div>`
+        : `<div class="muted-block">No specific prescription recorded for this visit — see clinical notes below.</div>`;
+
+      const currentMeds = p.medications.length
+        ? `<div class="med-list">${p.medications.map(m => `<div class="med-item">${pillIco}${esc(m)}</div>`).join('')}</div>`
+        : `<div class="muted-block">None on file.</div>`;
+
+      const body = `
+        <div class="info-grid" style="margin-bottom:6px">
+          <div class="info-cell"><div class="l">Date</div><div class="v">${fmtDate(vs.date)}</div></div>
+          <div class="info-cell"><div class="l">Attending Doctor</div><div class="v">${esc(vs.doctor)}</div></div>
+          <div class="info-cell"><div class="l">Patient Age</div><div class="v">${calcAge(p.dob)} years</div></div>
+        </div>
+        <div class="section-title">Reason for Visit</div>
+        <div class="tag-row"><span class="tag blue">${esc(vs.reason)}</span></div>
+        <div class="section-title">Vitals Recorded</div>
+        ${vitalsHtml}
+        <div class="section-title">Medications Prescribed</div>
+        ${medsHtml}
+        <div class="section-title">Current Medications on File</div>
+        ${currentMeds}
+        <div class="section-title">Clinical Notes</div>
+        <div class="muted-block">${esc(vs.notes || 'No notes recorded.')}</div>`;
+
+      openInfoModal(vs.reason, body);
+    }
+
+    /* ---------- DOCUMENTS ---------- */
+    function addDocument() {
+      const types = ['Lab Report', 'Radiology', 'Cardiac Report', 'Referral', 'ANC Record', 'Ultrasound', 'Psychiatric Report', 'Vaccination Card', 'Respiratory Report'];
+      openModal({
+        title: 'Add Document',
+        submitLabel: 'Add Document',
+        bodyHtml: `<div class="form-field full"><label>Document Name <span class="req">*</span></label><input id="dc-name" placeholder="e.g. Blood Test Results — Jul 2026" required></div>
+          <div class="form-grid">
+            <div class="form-field"><label>Date <span class="req">*</span></label><input type="date" id="dc-date" value="${TODAY}" required></div>
+            <div class="form-field"><label>Type <span class="req">*</span></label><select id="dc-type" required>${types.map(t => `<option>${t}</option>`).join('')}</select></div>
+          </div>
+          <p class="form-hint" style="margin-top:12px">This records the document reference. Actual file upload requires a backend.</p>`,
+        onSubmit: (m) => {
+          const name = m.querySelector('#dc-name').value.trim(), date = m.querySelector('#dc-date').value, type = m.querySelector('#dc-type').value;
+          if (!name || !date) { toast('Name and date are required', 'error'); return; }
+          commit({ documents: [...p.documents, { name, date, type }] }, 'Document added');
+        }
+      });
+    }
+
+    /* ---------- EDIT PATIENT MODAL ---------- */
+    function openEditModal() {
+      if (document.getElementById('edit-modal')) return;
+      const genders = ['Male', 'Female', 'Other'];
+      const statuses = ['New', 'Active', 'Inactive'];
+      const opt = (list, cur) => list.map(o => `<option ${o === cur ? 'selected' : ''}>${o}</option>`).join('');
+
+      const modal = document.createElement('div');
+      modal.className = 'modal-overlay show';
+      modal.id = 'edit-modal';
+      modal.innerHTML = `
+        <div class="modal" role="dialog" aria-modal="true" aria-label="Edit patient">
+          <div class="modal-head">
+            <div>
+              <h2>Edit Patient</h2>
+              <div class="m-sub">${p.id}</div>
+            </div>
+            <button class="modal-close" id="edit-close" aria-label="Close">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M18 6 6 18M6 6l12 12"/></svg>
+            </button>
+          </div>
+          <form id="edit-form">
+            <div class="modal-body">
+              <div class="form-grid">
+                <div class="form-field full"><label>Full Name <span class="req">*</span></label><input id="e-name" value="${esc(p.name)}" required></div>
+                <div class="form-field"><label>Date of Birth <span class="req">*</span></label><input type="date" id="e-dob" value="${esc(p.dob)}" required></div>
+                <div class="form-field"><label>Gender <span class="req">*</span></label><select id="e-gender" required>${opt(genders, p.gender)}</select></div>
+                <div class="form-field"><label>Phone <span class="req">*</span></label><input id="e-phone" value="${esc(p.phone)}" required></div>
+                <div class="form-field"><label>Status <span class="req">*</span></label><select id="e-status" required>${opt(statuses, p.status)}</select></div>
+                <div class="form-field full"><label>Address <span class="req">*</span></label><input id="e-address" value="${esc(p.address)}" required></div>
+                <div class="form-field full"><label>Next of Kin</label><input id="e-kin" value="${esc(p.nextOfKin)}" placeholder="Name · Phone"></div>
+                <div class="form-field full"><label>Notes</label><textarea id="e-notes" rows="3" placeholder="Clinical notes…">${esc(p.notes || '')}</textarea></div>
+              </div>
+            </div>
+            <div class="modal-foot">
+              <button type="button" class="btn btn-ghost" id="edit-cancel">Cancel</button>
+              <button type="submit" class="btn btn-primary">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg>
+                Save Changes
+              </button>
+            </div>
+          </form>
+        </div>`;
+      document.body.appendChild(modal);
+
+      const v = id => document.getElementById(id).value.trim();
+      const close = () => { modal.remove(); document.removeEventListener('keydown', onKey);
+        if (location.hash === '#edit') history.replaceState(null, '', location.pathname + location.search); };
+      function onKey(ev) { if (ev.key === 'Escape') close(); }
+
+      document.getElementById('edit-close').onclick = close;
+      document.getElementById('edit-cancel').onclick = close;
+      modal.addEventListener('click', e => { if (e.target === modal) close(); });
+      document.addEventListener('keydown', onKey);
+      document.getElementById('e-name').focus();
+
+      document.getElementById('edit-form').addEventListener('submit', e => {
+        e.preventDefault();
+        const name = v('e-name'), address = v('e-address'), phone = v('e-phone'), dob = v('e-dob');
+        if (!name || !address || !phone || !dob) { toast('Please fill all required fields', 'error'); return; }
+        saveEdit(p.id, {
+          name, dob, phone, address,
+          gender: v('e-gender'), status: v('e-status'),
+          nextOfKin: v('e-kin') || '—', notes: v('e-notes')
+        });
+        // Flash a toast after reload so the refreshed page shows updated data.
+        sessionStorage.setItem('gfc_flash', name + ' updated successfully');
+        location.reload();
+      });
+    }
+
+    // Open the modal when arriving via the "Edit" link (patient.html?id=…#edit)
+    if (location.hash === '#edit') openEditModal();
+  </script>
+</body>
+</html>

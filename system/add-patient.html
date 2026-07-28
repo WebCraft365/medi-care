@@ -1,0 +1,119 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Add Patient — Medi-Care Clinic Admin</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="css/app.css">
+</head>
+<body>
+  <div class="app">
+    <div id="shell"></div>
+    <main class="main">
+      <div class="topbar">
+        <div>
+          <h1>Add New Patient</h1>
+          <div class="date">Register a new patient record</div>
+        </div>
+        <div class="topbar-actions">
+          <a href="patients.html" class="btn btn-ghost">Cancel</a>
+        </div>
+      </div>
+
+      <div class="content" style="max-width:820px">
+        <div class="card card-pad">
+          <form id="add-form">
+            <div class="form-grid">
+              <div class="form-field">
+                <label>File Number</label>
+                <input type="text" id="file-no" readonly>
+                <div class="form-hint">Auto-generated</div>
+              </div>
+              <div class="form-field">
+                <label>Full Name <span class="req">*</span></label>
+                <input type="text" id="name" placeholder="e.g. Tendai Moyo" required>
+              </div>
+              <div class="form-field">
+                <label>Date of Birth <span class="req">*</span></label>
+                <input type="date" id="dob" required>
+              </div>
+              <div class="form-field">
+                <label>Gender <span class="req">*</span></label>
+                <select id="gender" required>
+                  <option value="" disabled selected>Select…</option>
+                  <option>Male</option><option>Female</option><option>Other</option>
+                </select>
+              </div>
+              <div class="form-field">
+                <label>Phone <span class="req">*</span></label>
+                <input type="tel" id="phone" placeholder="0771234567" required>
+              </div>
+              <div class="form-field">
+                <label>Status <span class="req">*</span></label>
+                <select id="status" required>
+                  <option>New</option><option>Active</option><option>Inactive</option>
+                </select>
+              </div>
+              <div class="form-field full">
+                <label>Address <span class="req">*</span></label>
+                <input type="text" id="address" placeholder="e.g. 23 Mbare Ave, Harare" required>
+              </div>
+              <div class="form-field full">
+                <label>Next of Kin</label>
+                <input type="text" id="kin" placeholder="e.g. Grace Moyo · 0779876543">
+              </div>
+              <div class="form-field full">
+                <label>Notes</label>
+                <textarea id="notes" rows="3" placeholder="Any relevant notes…"></textarea>
+              </div>
+            </div>
+
+            <div class="form-actions">
+              <button type="submit" class="btn btn-primary">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2Z"/><path d="M17 21v-8H7v8M7 3v5h8"/></svg>
+                Save Patient
+              </button>
+              <a href="patients.html" class="btn btn-ghost">Cancel</a>
+            </div>
+          </form>
+        </div>
+      </div>
+    </main>
+  </div>
+
+  <script src="js/app.js"></script>
+  <script>
+    initShell('add-patient');
+    document.getElementById('file-no').value = nextPatientId();
+
+    document.getElementById('add-form').addEventListener('submit', e => {
+      e.preventDefault();
+      const newPatient = {
+        id: document.getElementById('file-no').value,
+        name: document.getElementById('name').value.trim(),
+        dob: document.getElementById('dob').value,
+        gender: document.getElementById('gender').value,
+        phone: document.getElementById('phone').value.trim(),
+        address: document.getElementById('address').value.trim(),
+        nextOfKin: document.getElementById('kin').value.trim() || '—',
+        status: document.getElementById('status').value,
+        notes: document.getElementById('notes').value.trim(),
+        registered: TODAY,
+        allergies: [], conditions: [], medications: [],
+        surgicalHistory: 'None', familyHistory: 'Not recorded',
+        immunisations: [],
+        vitals: { bp: [], glucose: [], heartRate: [], cholesterol: [], weight: [], temperature: [], spo2: [] },
+        visits: [], documents: []
+      };
+      const added = getAddedPatients();
+      added.push(newPatient);
+      sessionStorage.setItem('gfc_added', JSON.stringify(added));
+      toast(`${newPatient.name} added successfully`);
+      setTimeout(() => location.href = 'patients.html', 900);
+    });
+  </script>
+</body>
+</html>

@@ -1,0 +1,55 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Login — Medi-Care Clinic Admin</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="css/app.css">
+</head>
+<body class="login-body">
+  <form class="login-card" id="login-form">
+    <div class="login-logo">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M11 2a2 2 0 0 0-2 2v5H4a2 2 0 0 0-2 2v2c0 1.1.9 2 2 2h5v5a2 2 0 0 0 2 2h2a2 2 0 0 0 2-2v-5h5a2 2 0 0 0 2-2v-2a2 2 0 0 0-2-2h-5V4a2 2 0 0 0-2-2z"/></svg>
+    </div>
+    <h1>Medi-Care Clinic <span class="demo-pill">DEMO</span></h1>
+    <p class="sub">Patient Management System</p>
+
+    <div class="login-error" id="login-error">Invalid username or password. Please try again.</div>
+
+    <div class="field">
+      <label for="username">Username</label>
+      <input type="text" id="username" placeholder="admin" autocomplete="username" required>
+    </div>
+    <div class="field">
+      <label for="password">Password</label>
+      <input type="password" id="password" placeholder="••••••••" autocomplete="current-password" required>
+    </div>
+    <button type="submit" class="login-btn">Sign In</button>
+
+    <div class="login-demo">Demo credentials — <b>admin</b> / <b>password123</b></div>
+  </form>
+
+  <script src="js/app.js"></script>
+  <script>
+    // If already logged in, skip to dashboard
+    if (sessionStorage.getItem('gfc_auth') === 'true') location.href = 'dashboard.html';
+
+    document.getElementById('login-form').addEventListener('submit', e => {
+      e.preventDefault();
+      const u = document.getElementById('username').value.trim();
+      const p = document.getElementById('password').value;
+      const err = document.getElementById('login-error');
+      if (u === 'admin' && p === 'password123') {
+        sessionStorage.setItem('gfc_auth', 'true');
+        sessionStorage.setItem('gfc_user', 'Dr. Admin');
+        location.href = 'dashboard.html';
+      } else {
+        err.classList.add('show');
+      }
+    });
+  </script>
+</body>
+</html>
